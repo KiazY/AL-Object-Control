@@ -5,3 +5,6 @@ node_modules
 *.vsix
 .env
 *.http
+memory.md
+launch.json
+CLAUDE.md
