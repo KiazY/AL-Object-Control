@@ -32,7 +32,7 @@ export async function createConfigFile() {
 
 export function findObjectFromContent(fileContent: string): { objectType: string; objectId: number; lineNumber: number } | undefined {
     const lines = fileContent.split(/\r?\n/);
-    const declarationRegex = /\b(table|tableextension|page|pageextension|report|reportextension|codeunit|xmlport|query|enum|enumextension)\s+(\d+)\b/i;
+    const declarationRegex = /\b(table|tableextension|page|pageextension|report|reportextension|codeunit|xmlport|query|enum|enumextension|permissionset)\s+(\d+)\b/i;
 
     for (let i = 0; i < lines.length; i++) {
         const match = lines[i].match(declarationRegex);
