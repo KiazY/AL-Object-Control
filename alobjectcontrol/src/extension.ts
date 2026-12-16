@@ -21,7 +21,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		async provideCompletionItems(document, position) {
 			const line = document.lineAt(position.line).text.substring(0, position.character);
 
-			const match = line.match(/^\s*(table|tableextension|page|pageextension|report|reportextension|codeunit|xmlport|query|enum|enumextension)(?:\s+\d+)?\s*$/i);
+			const match = line.match(/^\s*(table|tableextension|page|pageextension|report|reportextension|codeunit|xmlport|query|enum|enumextension|permissionset)(?:\s+\d+)?\s*$/i);
 			if (!match) {
 				return undefined;
 			}
