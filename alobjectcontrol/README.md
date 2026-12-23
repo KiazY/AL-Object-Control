@@ -1,41 +1,63 @@
 # AL Object Control
  **Are you tired of manually controlling your Object IDs in AL Development? Then this extension is for you!**
 
-With AL Object Control, you can easily manage your Object IDs. This extension will save you time and make your development process smoother. Try it out and see the difference it can make in your AL Development workflow!
+With AL Object Control, you can easily manage your Object IDs. The reserved IDs are shared by the whole team in an Azure DevOps repository.
 
 ## Features
 
-When creating a new AL Object just hit `Ctrl+Space` to suggest the next Object ID.
+- **Suggests the next Object ID:** when creating a new AL Object just hit `Ctrl+Space`.
+- **Reserves the ID** when the file is saved, and updates it if the ID, the type or the name changes.
+- **Releases the ID** when the file is deleted in VS Code.
+- **Warns you in the editor** if an ID isn't reserved, or is already reserved by another object.
 
 ![alt text](Suggest_GIF.gif)
 
 ## Requirements
 
-For this extension to work, you need to have: 
-- An exposed `AllObj`(standard table) API that returns all the objects in your tenant. 
-    - The available fields should be `ObjectType` and `ObjectID`.
-    - Must be a Page API with `Read` permissions.
-- An exposed `ReservedObjects` (custom table) API that returns all the reserved objects in your tenant. 
-    - The available fields should be `ObjectType`, `ObjectID` and `SystemCreatedAt`.
-    - Must be a Page API with `Read`, `Insert` and `Delete` permissions.
-- An Azure App Registration for the Business Central environment
-    - This extension uses **Authorization Code Flow** to authenticate the user. So the App Registration must have a redirect URI of `http://localhost`
-    - ![alt text](image.png)
-    - ![alt text](image-1.png)
+- Each client has its own Azure DevOps project.
+- That project has a repository named `al-object-control`. It can be empty.
+- Developers have the `Contribute` permission in that repository, and its default branch **doesn't require Pull Requests**.
+- The Azure DevOps organization is connected to Microsoft Entra ID.
 
-## Extension Settings
+No App Registration is needed: the extension uses the Microsoft account signed in to VS Code.
 
-### Comands
-* `AL Object Control: Create Config File`: Create a .json configuration file inside .vscode folder.
+## Getting started
 
-    ![alt text](image-3.png)
+1. Run `AL Object Control: Create Config File` and set the ID range of the client.
+2. Run `AL Object Control: Reserve Workspace Objects` **once in each repository of the client**, before asking for new IDs. Until then, the IDs of existing objects look available.
 
-* `AL Object Control: Clear Cache`: Clears cached JWT.
+## Configuration
 
-## Release Notes
+`.vscode/.object-control.json`:
 
-### 1.0.0
+```json
+{
+    "repository": "al-object-control",
+    "range": {
+        "from": 50000,
+        "to": 59999
+    }
+}
+```
 
-Go Live! Initial release of AL Object Control extension.
+The DevOps organization and project are read from the git remote `origin`. If that isn't possible, set `organization` and `project`. `tenantId` is only needed if DevOps isn't in the default tenant of your account.
 
-**Enjoy!**
+## How the IDs are stored
+
+There is one file for each object type, e.g. `objects/tableextension.json`:
+
+```json
+{
+  "50100": {
+    "name": "Customer Sales Ext",
+    "app": "Sales App",
+    "extends": "Customer"
+  }
+}
+```
+
+Every change is a commit, so the repository history shows who reserved each ID and when. If two developers save at the same time, DevOps refuses the second push and the extension retries it from the updated file. No ID is lost.
+
+## Development
+
+- `npm test`: compiles, runs the linter and the unit tests.

@@ -1,90 +1,159 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
-import { getLastRealObjNo, clearCache } from './data/get-data';
-import { createConfigFile, releaseIdListener, saveFileListener, updateDiagnostics } from './data/helper';
+import { readIfExists } from './al/al-app';
+import { AlObject, OBJECT_TYPES, parseAlObjects } from './al/al-parser';
+import { createConfigFile } from './config';
+import {
+    conflictMessage, getNextId, releaseDeletedObjects, reserveSavedObjects,
+    reserveWorkspaceObjects, showConflicts, updateDiagnostics
+} from './object-control';
 
-var timer: NodeJS.Timeout | undefined;
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
-export async function activate(context: vscode.ExtensionContext) {
+// Matches a line that is still being written, e.g. "table" or "table 50100"
+const INCOMPLETE_DECLARATION = new RegExp(String.raw`^\s*(${OBJECT_TYPES.join('|')})(?:\s+\d+)?\s*$`, 'i');
 
-	// Use the console to output diagnostic information (console.log) and errors (console.error)
-	// This line of code will only be executed once when your extension is activated
-	console.log('Congratulations, your extension "alobjectcontrol" is now active!');
+let output: vscode.LogOutputChannel;
+let diagnostics: vscode.DiagnosticCollection;
 
-	// The command has been defined in the package.json file
-	// Now provide the implementation of the command with registerCommand
-	// The commandId parameter must match the command field in package.json
+export function activate(context: vscode.ExtensionContext) {
+    output = vscode.window.createOutputChannel('AL Object Control', { log: true });
+    diagnostics = vscode.languages.createDiagnosticCollection('al-object-control');
 
-	const completionProvider = vscode.languages.registerCompletionItemProvider({ language: 'al' }, {
-		async provideCompletionItems(document, position) {
-			const line = document.lineAt(position.line).text.substring(0, position.character);
+    context.subscriptions.push(
+        output,
+        diagnostics,
+        vscode.languages.registerCompletionItemProvider({ language: 'al' }, { provideCompletionItems: suggestNextId }),
+        vscode.commands.registerCommand('alobjectcontrol.createConfigFile', () =>
+            runAndReport('Could not create the config file', createConfigFile)),
+        vscode.commands.registerCommand('alobjectcontrol.reserveWorkspaceObjects', () =>
+            runAndReport('Could not reserve the workspace objects', reserveWorkspace)),
+        reserveOnSave(),
+        releaseOnDelete(),
+        vscode.window.onDidChangeActiveTextEditor((editor) => editor && refreshDiagnostics(editor.document)),
+        vscode.workspace.onDidCloseTextDocument((document) => diagnostics.delete(document.uri))
+    );
 
-			const match = line.match(/^\s*(table|tableextension|page|pageextension|report|reportextension|codeunit|xmlport|query|enum|enumextension|permissionset)(?:\s+\d+)?\s*$/i);
-			if (!match) {
-				return undefined;
-			}
-			const nextId = await getLastRealObjNo(context, match[1].toString().trimEnd());
-			await updateDiagnostics(document, diagnosticCollection);
-
-			const item = new vscode.CompletionItem(
-				String(nextId),
-				vscode.CompletionItemKind.Value
-			);
-
-			item.insertText = String(nextId);
-			item.detail = "Next available AL object ID";
-
-			item.command = {
-				command: 'alobjectcontrol.completionSelected',
-				title: 'AL Object Control: Completion selected',
-				arguments: [nextId, match[1].toString().trimEnd()]
-			};
-
-			return [item];
-		}
-	});
-
-	const clearTokenDisposable = vscode.commands.registerCommand('alobjectcontrol.clearCache', () => {
-		// The code you place here will be executed every time your command is executed
-		clearCache(context);
-	});
-	const createConfigFileDisposable = vscode.commands.registerCommand('alobjectcontrol.createConfigFile', () => {
-		// The code you place here will be executed every time your command is executed
-		createConfigFile();
-	});
-
-	const releaseIdDisposable = releaseIdListener(context);
-	const saveFileDisposable = saveFileListener(context);
-
-	const diagnosticCollection = vscode.languages.createDiagnosticCollection('al-object-control');
-	const onEditorChangeDisposable = vscode.window.onDidChangeActiveTextEditor(async (editor) => {
-		if (editor) {
-			await updateDiagnostics(editor.document, diagnosticCollection);
-		}
-	});
-
-	const onOpenDisposable = vscode.workspace.onDidOpenTextDocument(async (document) => {
-		await updateDiagnostics(document, diagnosticCollection);
-	});
-
-	const onSaveDisposable = vscode.workspace.onDidSaveTextDocument((document) => {
-		if (document.languageId === 'al') {
-			diagnosticCollection.delete(document.uri);
-		}
-	});
-
-	if (vscode.window.activeTextEditor) {
-		await updateDiagnostics(vscode.window.activeTextEditor.document, diagnosticCollection);
-	}
-
-	context.subscriptions.push(clearTokenDisposable, completionProvider, createConfigFileDisposable, saveFileDisposable, releaseIdDisposable, diagnosticCollection, onEditorChangeDisposable, onOpenDisposable, onSaveDisposable);
+    if (vscode.window.activeTextEditor) {
+        void refreshDiagnostics(vscode.window.activeTextEditor.document);
+    }
 }
 
-// This method is called when your extension is deactivated
-export function deactivate() {
-	if (timer !== undefined) {
-		clearInterval(timer);
-	}
+async function suggestNextId(document: vscode.TextDocument, position: vscode.Position) {
+    const textBeforeCursor = document.lineAt(position.line).text.substring(0, position.character);
+    const declaration = textBeforeCursor.match(INCOMPLETE_DECLARATION);
+    if (!declaration) {
+        return undefined;
+    }
+
+    const nextId = await runAndReport('Could not get the next ID', () => getNextId(document, declaration[1].toLowerCase()));
+    if (nextId === undefined) {
+        return undefined;
+    }
+    const item = new vscode.CompletionItem(String(nextId), vscode.CompletionItemKind.Value);
+    item.detail = 'Next available AL object ID';
+    return [item];
+}
+
+function reserveOnSave(): vscode.Disposable {
+    // Objects that were in each file before saving. They must be read before the file is overwritten.
+    const objectsBeforeSave = new Map<string, AlObject[]>();
+
+    return vscode.Disposable.from(
+        vscode.workspace.onWillSaveTextDocument((event) => {
+            const { document } = event;
+            if (isAlFile(document)) {
+                event.waitUntil(readObjects(document.uri).then((objects) => {
+                    objectsBeforeSave.set(document.uri.toString(), objects);
+                }));
+            }
+        }),
+        vscode.workspace.onDidSaveTextDocument(async (document) => {
+            if (!isAlFile(document)) {
+                return;
+            }
+            const previous = objectsBeforeSave.get(document.uri.toString()) ?? [];
+            objectsBeforeSave.delete(document.uri.toString());
+
+            const conflicts = await runAndReport('The object ID was NOT reserved', () => reserveSavedObjects(document, previous));
+            if (conflicts) {
+                showConflicts(document, conflicts, diagnostics);
+                for (const { object, reservedBy } of conflicts) {
+                    void vscode.window.showErrorMessage(conflictMessage(object, reservedBy));
+                }
+            }
+        })
+    );
+}
+
+function releaseOnDelete(): vscode.Disposable {
+    // Objects in the files about to be deleted. They can't be read after the files are gone.
+    const objectsToDelete = new Map<string, AlObject[]>();
+
+    return vscode.Disposable.from(
+        vscode.workspace.onWillDeleteFiles((event) => {
+            const alFiles = event.files.filter((file) => file.fsPath.toLowerCase().endsWith('.al'));
+            event.waitUntil(Promise.all(alFiles.map(async (file) => {
+                objectsToDelete.set(file.toString(), await readObjects(file));
+            })));
+        }),
+        vscode.workspace.onDidDeleteFiles(async (event) => {
+            for (const file of event.files) {
+                const objects = objectsToDelete.get(file.toString()) ?? [];
+                objectsToDelete.delete(file.toString());
+                if (objects.length > 0) {
+                    await runAndReport('The object ID was NOT released', () => releaseDeletedObjects(file, objects));
+                }
+            }
+        })
+    );
+}
+
+async function reserveWorkspace(): Promise<void> {
+    const { objectCount, conflicts, errors } = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: 'Reserving the workspace object IDs...' },
+        reserveWorkspaceObjects
+    );
+
+    if (conflicts.length === 0 && errors.length === 0) {
+        void vscode.window.showInformationMessage(`${objectCount} object IDs are reserved.`);
+        return;
+    }
+    conflicts.forEach(({ object, reservedBy }) => output.error(`'${object.name}': ${conflictMessage(object, reservedBy)}`));
+    errors.forEach((error) => output.error(error));
+    output.show();
+    void vscode.window.showWarningMessage(
+        `${objectCount} object IDs are reserved, with ${conflicts.length} conflicts and ${errors.length} errors. See the output for details.`);
+}
+
+/** Runs in the background, so errors only go to the output and don't interrupt the user. */
+async function refreshDiagnostics(document: vscode.TextDocument): Promise<void> {
+    if (!isAlFile(document)) {
+        return;
+    }
+    try {
+        await updateDiagnostics(document, diagnostics);
+    } catch (error) {
+        output.warn(`Could not check the IDs of '${document.uri.fsPath}': ${getMessage(error)}`);
+    }
+}
+
+/** Runs an action and, if it fails, shows the error to the user and returns undefined. */
+async function runAndReport<T>(failureMessage: string, action: () => Promise<T>): Promise<T | undefined> {
+    try {
+        return await action();
+    } catch (error) {
+        output.error(`${failureMessage}: ${getMessage(error)}`);
+        void vscode.window.showErrorMessage(`${failureMessage}. ${getMessage(error)}`);
+        return undefined;
+    }
+}
+
+function isAlFile(document: vscode.TextDocument): boolean {
+    return document.languageId === 'al' && document.uri.scheme === 'file';
+}
+
+async function readObjects(file: vscode.Uri): Promise<AlObject[]> {
+    return parseAlObjects(await readIfExists(file.fsPath) ?? '');
+}
+
+function getMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
 }

@@ -16,8 +16,8 @@
   "contributes": {
     "commands": [
       {
-        "command": "alobjectcontrol.clearCache",
-        "title": "Clear Cache",
+        "command": "alobjectcontrol.reserveWorkspaceObjects",
+        "title": "Reserve Workspace Objects",
         "category": "AL Object Control"
       },
       {
@@ -39,7 +39,7 @@
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
     "lint": "eslint src",
-    "test": "vscode-test"
+    "test": "mocha \"out/test/**/*.test.js\""
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
@@ -48,12 +48,9 @@
     "@vscode/test-cli": "^0.0.11",
     "@vscode/test-electron": "^2.5.2",
     "eslint": "^9.39.3",
+    "mocha": "^11.8.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.1"
-  },
-  "dependencies": {
-    "@azure/msal-node": "^5.2.1",
-    "dotenv": "^17.4.2"
   },
   "repository": {
     "type": "git",
