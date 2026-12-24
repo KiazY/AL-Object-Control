@@ -1,70 +1,76 @@
 import * as fs from 'fs/promises';
 import { Diagnostic, DiagnosticCollection, DiagnosticSeverity, Range, RelativePattern, TextDocument, Uri, workspace } from 'vscode';
-import { findAlApp } from './al/al-app';
-import { AlObject, parseAlObjects } from './al/al-parser';
+import { AlApp, findAlApp } from './al/al-app';
+import { AlObject, findTableAt, parseAlObjects } from './al/al-parser';
 import { readConfig } from './config';
 import { getUserEmail, isSignedIn } from './devops/auth';
-import { Conflict, isSameObject, ObjectEntry } from './registry/object-registry';
+import { getFileChanges } from './registry/file-changes';
+import { Conflict, Entry, isSameItem } from './registry/id-registry';
+import { fieldsFile, getTableName, objectsFile, RegistryItem, toItems } from './registry/registry-item';
 import { getRegistry } from './registry/registry-provider';
 
-export async function getNextId(document: TextDocument, objectType: string): Promise<number> {
+/** The fields of a new table don't have to be in the range of the app, so they start at 1. */
+const TABLE_FIELD_RANGE = { from: 1, to: 49999 };
+
+export async function getNextObjectId(document: TextDocument, objectType: string): Promise<number> {
     const config = await readConfig(document.uri);
     const registry = await getRegistry(document.uri, config);
-    return registry.getNextId(objectType, config.range.from, config.range.to);
+    return registry.getNextId(objectsFile(objectType), config.range.from, config.range.to);
 }
 
-/** Reserves the IDs of the saved file and releases the ones that are no longer used. */
-export async function reserveSavedObjects(document: TextDocument, previous: AlObject[]): Promise<Conflict[]> {
-    const current = parseAlObjects(document.getText());
-    const removed = previous.filter((old) => !current.some((object) => hasSameId(old, object)));
-    if (current.length === 0 && removed.length === 0) {
+/** Returns undefined if the position isn't inside a table or table extension. */
+export async function getNextFieldId(document: TextDocument, offset: number): Promise<number | undefined> {
+    const table = findTableAt(document.getText(), offset);
+    if (!table) {
+        return undefined;
+    }
+
+    const config = await readConfig(document.uri);
+    const registry = await getRegistry(document.uri, config);
+    const { from, to } = table.type === 'table' ? TABLE_FIELD_RANGE : config.range;
+    // Several fields can be added before saving, and those aren't in the registry yet.
+    const unsavedIds = table.fields.map((field) => field.id);
+    return registry.getNextId(fieldsFile(getTableName(table)), from, to, unsavedIds);
+}
+
+/**
+ * Updates the registry after a file is saved or deleted (when there are no objects after).
+ * Returns the items that could not be reserved.
+ */
+export async function updateRegistry(file: Uri, before: AlObject[], after: AlObject[]): Promise<Conflict[]> {
+    if (before.length === 0 && after.length === 0) {
         return [];
     }
 
-    const app = await findAlApp(document.uri.fsPath);
-    const config = await readConfig(document.uri);
-    const registry = await getRegistry(document.uri, config);
-    return registry.save({
-        app: app.name,
-        user: await getUserEmail(config.tenantId),
-        previous,
-        current,
-        toRelease: await excludeObjectsStillInUse(removed, app.directory)
-    });
-}
-
-/** Releases the IDs of deleted files. */
-export async function releaseDeletedObjects(file: Uri, objects: AlObject[]): Promise<void> {
     const app = await findAlApp(file.fsPath);
-    const toRelease = await excludeObjectsStillInUse(objects, app.directory);
-    if (toRelease.length > 0) {
-        const config = await readConfig(file);
-        const registry = await getRegistry(file, config);
-        const user = await getUserEmail(config.tenantId);
-        await registry.save({ app: app.name, user, previous: [], current: [], toRelease });
-    }
+    const config = await readConfig(file);
+    const registry = await getRegistry(file, config);
+    const changes = await getFileChanges(before, after, () => findObjectsInDirectory(app.directory));
+    return registry.save({ ...changes, app: app.name, user: await getUserEmail(config.tenantId) });
 }
 
 export interface WorkspaceResult {
-    objectCount: number;
+    reservedCount: number;
     conflicts: Conflict[];
     errors: string[];
 }
 
-/** Reserves the IDs of every object in the workspace. Used to fill the registry for the first time. */
-export async function reserveWorkspaceObjects(): Promise<WorkspaceResult> {
-    const result: WorkspaceResult = { objectCount: 0, conflicts: [], errors: [] };
+/** Reserves the IDs of every object and field in the workspace. Used to fill the registry for the first time. */
+export async function reserveWorkspace(): Promise<WorkspaceResult> {
+    const result: WorkspaceResult = { reservedCount: 0, conflicts: [], errors: [] };
 
     for (const appJson of await workspace.findFiles('**/app.json', '**/node_modules/**')) {
         try {
             const app = await findAlApp(appJson.fsPath);
-            const objects = await findObjectsInDirectory(app.directory);
-            if (objects.length > 0) {
+            const current = toItems(await findObjectsInDirectory(app.directory));
+            if (current.length > 0) {
                 const config = await readConfig(appJson);
                 const registry = await getRegistry(appJson, config);
                 const user = await getUserEmail(config.tenantId);
-                const conflicts = await registry.save({ app: app.name, user, previous: [], current: objects, toRelease: [] });
-                result.objectCount += objects.length - conflicts.length;
+                const conflicts = await registry.save({
+                    app: app.name, user, current, previous: [], removed: [], renamedTables: []
+                });
+                result.reservedCount += current.length - conflicts.length;
                 result.conflicts.push(...conflicts);
             }
         } catch (error) {
@@ -74,27 +80,60 @@ export async function reserveWorkspaceObjects(): Promise<WorkspaceResult> {
     return result;
 }
 
-/** Shows in the editor which IDs are not reserved, or are reserved by another object. */
+export interface RetiredField {
+    file: string;
+    tableName: string;
+    id: string;
+    entry: Entry;
+}
+
+/** Finds the deleted fields of the tables in the document that belong to the same app. */
+export async function getRetiredFields(document: TextDocument): Promise<RetiredField[]> {
+    const tables = parseAlObjects(document.getText()).filter(({ type }) => type === 'table' || type === 'tableextension');
+    if (tables.length === 0) {
+        throw new Error('Open the file of a table or table extension first.');
+    }
+
+    const { app, registry } = await getContext(document.uri);
+    // By file, because several objects can extend the same table.
+    const tableNames = new Map(tables.map((table) => [fieldsFile(getTableName(table)), getTableName(table)]));
+    const entriesByFile = await registry.getEntries([...tableNames.keys()]);
+
+    return [...tableNames].flatMap(([file, tableName]) =>
+        Object.entries(entriesByFile.get(file)!)
+            .filter(([, entry]) => entry.status === 'retired' && entry.app === app.name)
+            .map(([id, entry]) => ({ file, tableName, id, entry })));
+}
+
+export async function releaseRetiredFields(document: TextDocument, fields: RetiredField[]): Promise<void> {
+    const { app, registry } = await getContext(document.uri);
+    for (const file of new Set(fields.map((field) => field.file))) {
+        const ids = fields.filter((field) => field.file === file).map((field) => field.id);
+        await registry.releaseRetired(file, ids, app.name);
+    }
+}
+
+/** Shows in the editor which IDs are not reserved, or are reserved by another object or field. */
 export async function updateDiagnostics(document: TextDocument, diagnostics: DiagnosticCollection): Promise<void> {
-    const objects = parseAlObjects(document.getText());
+    const version = document.version;
+    const items = toItems(parseAlObjects(document.getText()));
     const config = await readConfig(document.uri);
-    if (objects.length === 0 || !(await isSignedIn(config.tenantId))) {
+    if (items.length === 0 || !(await isSignedIn(config.tenantId))) {
         diagnostics.delete(document.uri);
         return;
     }
 
-    const app = await findAlApp(document.uri.fsPath);
-    const registry = await getRegistry(document.uri, config);
-    const version = document.version;
+    const { app, registry } = await getContext(document.uri);
+    const entriesByFile = await registry.getEntries([...new Set(items.map((item) => item.file))]);
     const found: Diagnostic[] = [];
 
-    for (const object of objects) {
-        const entry = (await registry.getEntries(object.type))[object.id];
-        if (!entry) {
-            found.push(createDiagnostic(document, object, DiagnosticSeverity.Warning,
-                `Object ID ${object.id} (${object.type}) is not reserved. Save the file to reserve it.`));
-        } else if (!isSameObject(entry, object, app.name)) {
-            found.push(createDiagnostic(document, object, DiagnosticSeverity.Error, conflictMessage(object, entry)));
+    for (const item of items) {
+        const entry = entriesByFile.get(item.file)![item.id];
+        if (entry && !isSameItem(entry, item, app.name)) {
+            found.push(createDiagnostic(document, item, DiagnosticSeverity.Error, conflictMessage({ item, reservedBy: entry })));
+        } else if (!entry || entry.status === 'retired') {
+            found.push(createDiagnostic(document, item, DiagnosticSeverity.Warning,
+                `${describeId(item)} is not reserved. Save the file to reserve it.`));
         }
     }
 
@@ -105,39 +144,34 @@ export async function updateDiagnostics(document: TextDocument, diagnostics: Dia
 }
 
 export function showConflicts(document: TextDocument, conflicts: Conflict[], diagnostics: DiagnosticCollection): void {
-    diagnostics.set(document.uri, conflicts.map(({ object, reservedBy }) =>
-        createDiagnostic(document, object, DiagnosticSeverity.Error, conflictMessage(object, reservedBy))));
+    diagnostics.set(document.uri, conflicts.map((conflict) =>
+        createDiagnostic(document, conflict.item, DiagnosticSeverity.Error, conflictMessage(conflict))));
 }
 
-export function conflictMessage(object: AlObject, reservedBy: ObjectEntry): string {
+export function conflictMessage({ item, reservedBy }: Conflict): string {
     const creator = reservedBy.createdBy ? `, created by ${reservedBy.createdBy}` : '';
-    return `Object ID ${object.id} (${object.type}) is already reserved by '${reservedBy.name}' in the app '${reservedBy.app}'${creator}.`;
+    const owner = `'${reservedBy.name}' in the app '${reservedBy.app}'${creator}`;
+    return reservedBy.status === 'retired'
+        ? `${describeId(item)} belonged to the deleted field ${owner}. Use another ID, or run 'Release Deleted Field IDs'.`
+        : `${describeId(item)} is already reserved by ${owner}.`;
 }
 
-function createDiagnostic(document: TextDocument, object: AlObject, severity: DiagnosticSeverity, message: string): Diagnostic {
-    const start = document.positionAt(object.idOffset);
-    const end = document.positionAt(object.idOffset + String(object.id).length);
+function describeId(item: RegistryItem): string {
+    return item.kind === 'field' ? `Field ID ${item.id} (${item.scope})` : `Object ID ${item.id} (${item.scope})`;
+}
+
+async function getContext(file: Uri): Promise<{ app: AlApp, registry: Awaited<ReturnType<typeof getRegistry>> }> {
+    return { app: await findAlApp(file.fsPath), registry: await getRegistry(file, await readConfig(file)) };
+}
+
+function createDiagnostic(document: TextDocument, item: RegistryItem, severity: DiagnosticSeverity, message: string): Diagnostic {
+    const start = document.positionAt(item.idOffset);
+    const end = document.positionAt(item.idOffset + String(item.id).length);
     return new Diagnostic(new Range(start, end), message, severity);
-}
-
-/**
- * When a file is copied and then changed or deleted, the original still uses the ID.
- * In that case the ID can't be released.
- */
-async function excludeObjectsStillInUse(objects: AlObject[], appDirectory: string): Promise<AlObject[]> {
-    if (objects.length === 0) {
-        return [];
-    }
-    const inUse = await findObjectsInDirectory(appDirectory);
-    return objects.filter((object) => !inUse.some((other) => hasSameId(object, other)));
 }
 
 async function findObjectsInDirectory(directory: string): Promise<AlObject[]> {
     const files = await workspace.findFiles(new RelativePattern(Uri.file(directory), '**/*.al'), null);
     const contents = await Promise.all(files.map((file) => fs.readFile(file.fsPath, 'utf8')));
     return contents.flatMap(parseAlObjects);
-}
-
-function hasSameId(a: AlObject, b: AlObject): boolean {
-    return a.type === b.type && a.id === b.id;
 }

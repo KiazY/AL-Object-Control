@@ -6,19 +6,19 @@ import { Config } from '../config';
 import { getDevOpsToken } from '../devops/auth';
 import { DevOpsClient } from '../devops/devops-client';
 import { DevOpsProject, parseDevOpsRemote } from '../devops/git-remote';
-import { ObjectRegistry } from './object-registry';
+import { IdRegistry } from './id-registry';
 
-const registries = new Map<string, ObjectRegistry>();
+const registries = new Map<string, IdRegistry>();
 
 /** Gets the registry of the client (DevOps project) that owns the file. */
-export async function getRegistry(file: Uri, config: Config): Promise<ObjectRegistry> {
+export async function getRegistry(file: Uri, config: Config): Promise<IdRegistry> {
     const { organization, project } = await getDevOpsProject(file, config);
     const location = { organization, project, repository: config.repository };
 
     const key = JSON.stringify([location, config.tenantId]);
     let registry = registries.get(key);
     if (!registry) {
-        registry = new ObjectRegistry(new DevOpsClient(location, () => getDevOpsToken(config.tenantId)));
+        registry = new IdRegistry(new DevOpsClient(location, () => getDevOpsToken(config.tenantId)));
         registries.set(key, registry);
     }
     return registry;

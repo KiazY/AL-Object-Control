@@ -1,7 +1,7 @@
 {
   "name": "alobjectcontrol",
   "displayName": "ALObjectControl",
-  "description": "Don't worry about what's the next available Object ID. Let this extension do it for you!",
+  "description": "Don't worry about what's the next available Object or Field ID. Let this extension do it for you!",
   "version": "0.0.1",
   "engines": {
     "vscode": "^1.118.0"
@@ -18,6 +18,11 @@
       {
         "command": "alobjectcontrol.reserveWorkspaceObjects",
         "title": "Reserve Workspace Objects",
+        "category": "AL Object Control"
+      },
+      {
+        "command": "alobjectcontrol.releaseDeletedFields",
+        "title": "Release Deleted Field IDs",
         "category": "AL Object Control"
       },
       {
