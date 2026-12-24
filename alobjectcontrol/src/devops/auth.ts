@@ -12,6 +12,12 @@ export async function getDevOpsToken(tenantId?: string): Promise<string> {
     return session.accessToken;
 }
 
+/** E-mail of the signed-in account. */
+export async function getUserEmail(tenantId?: string): Promise<string> {
+    const session = await authentication.getSession('microsoft', getScopes(tenantId), { createIfNone: true });
+    return session.account.label;
+}
+
 /** Checks if there is a signed-in account, without bothering the user. */
 export async function isSignedIn(tenantId?: string): Promise<boolean> {
     const session = await authentication.getSession('microsoft', getScopes(tenantId), { silent: true });

@@ -6,6 +6,8 @@ import { ObjectRegistry } from '../registry/object-registry';
 import { FakeDevOps } from './fake-devops';
 
 const TABLES = '/objects/table.json';
+const ANA = 'ana@contoso.com';
+const RUI = 'rui@contoso.com';
 
 describe('ObjectRegistry', () => {
     const originalFetch = globalThis.fetch;
@@ -23,7 +25,7 @@ describe('ObjectRegistry', () => {
 
     it('creates the file in an empty repository', async () => {
         assert.deepStrictEqual(await reserve(ana, 'Sales App', table(50100, 'Loyalty')), []);
-        assert.deepStrictEqual(devOps.readJson(TABLES), { 50100: { name: 'Loyalty', app: 'Sales App' } });
+        assert.deepStrictEqual(devOps.readJson(TABLES), { 50100: { name: 'Loyalty', app: 'Sales App', createdBy: ANA } });
     });
 
     it('keeps both IDs when two developers save at the same time', async () => {
@@ -42,7 +44,7 @@ describe('ObjectRegistry', () => {
         devOps.beforeNextPush = () => reserve(ana, 'Sales App', table(50100, 'Loyalty'));
         const conflicts = await reserve(rui, 'Finance App', table(50100, 'Credit'));
 
-        assert.deepStrictEqual(conflicts.map((conflict) => conflict.reservedBy), [{ name: 'Loyalty', app: 'Sales App' }]);
+        assert.deepStrictEqual(conflicts.map((conflict) => conflict.reservedBy), [{ name: 'Loyalty', app: 'Sales App', createdBy: ANA }]);
         assert.strictEqual(devOps.readJson(TABLES)[50100].name, 'Loyalty');
         assert.strictEqual(await rui.getNextId('table', 50100, 50199), 50101);
     });
@@ -64,7 +66,7 @@ describe('ObjectRegistry', () => {
         const old = table(50100, 'Loyalty');
         await reserve(ana, 'Sales App', old);
         const current: AlObject = { ...old, type: 'page', id: 50105 };
-        await ana.save({ app: 'Sales App', previous: [old], current: [current], toRelease: [old] });
+        await ana.save({ app: 'Sales App', user: ANA, previous: [old], current: [current], toRelease: [old] });
 
         assert.deepStrictEqual(devOps.readJson(TABLES), {});
         assert.deepStrictEqual(Object.keys(devOps.readJson('/objects/page.json')), ['50105']);
@@ -74,7 +76,7 @@ describe('ObjectRegistry', () => {
     it('accepts the rename of an object', async () => {
         const old = table(50100, 'Loyalty');
         await reserve(ana, 'Sales App', old);
-        const conflicts = await ana.save({ app: 'Sales App', previous: [old], current: [table(50100, 'Points')], toRelease: [] });
+        const conflicts = await ana.save({ app: 'Sales App', user: ANA, previous: [old], current: [table(50100, 'Points')], toRelease: [] });
         assert.deepStrictEqual(conflicts, []);
         assert.strictEqual(devOps.readJson(TABLES)[50100].name, 'Points');
     });
@@ -82,8 +84,24 @@ describe('ObjectRegistry', () => {
     it("never releases another object's ID", async () => {
         await reserve(ana, 'Sales App', table(50100, 'Loyalty'));
         const rejected = table(50100, 'Credit');
-        await rui.save({ app: 'Finance App', previous: [rejected], current: [table(50101, 'Credit')], toRelease: [rejected] });
+        await rui.save({ app: 'Finance App', user: RUI, previous: [rejected], current: [table(50101, 'Credit')], toRelease: [rejected] });
         assert.deepStrictEqual(Object.keys(devOps.readJson(TABLES)), ['50100', '50101']);
+    });
+
+    it('keeps the creator when someone else saves or renames the object', async () => {
+        const old = table(50100, 'Loyalty');
+        await reserve(ana, 'Sales App', old);
+        await reserve(rui, 'Sales App', old, RUI);
+        assert.strictEqual(devOps.commits.length, 1);
+
+        await rui.save({ app: 'Sales App', user: RUI, previous: [old], current: [table(50100, 'Points')], toRelease: [] });
+        assert.strictEqual(devOps.readJson(TABLES)[50100].createdBy, ANA);
+    });
+
+    it('does not guess the creator of an entry that has none', async () => {
+        devOps.addCommit({ [TABLES]: '{"50100":{"name":"Loyalty","app":"Sales App"}}' });
+        await reserve(ana, 'Sales App', table(50100, 'Loyalty'));
+        assert.strictEqual(devOps.readJson(TABLES)[50100].createdBy, undefined);
     });
 
     it('stores the extended object', async () => {
@@ -130,6 +148,6 @@ function table(id: number, name: string): AlObject {
     return { type: 'table', id, name, idOffset: 0 };
 }
 
-function reserve(registry: ObjectRegistry, app: string, object: AlObject) {
-    return registry.save({ app, previous: [], current: [object], toRelease: [] });
+function reserve(registry: ObjectRegistry, app: string, object: AlObject, user = app === 'Sales App' ? ANA : RUI) {
+    return registry.save({ app, user, previous: [], current: [object], toRelease: [] });
 }

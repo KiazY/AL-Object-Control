@@ -3,7 +3,7 @@ import { Diagnostic, DiagnosticCollection, DiagnosticSeverity, Range, RelativePa
 import { findAlApp } from './al/al-app';
 import { AlObject, parseAlObjects } from './al/al-parser';
 import { readConfig } from './config';
-import { isSignedIn } from './devops/auth';
+import { getUserEmail, isSignedIn } from './devops/auth';
 import { Conflict, isSameObject, ObjectEntry } from './registry/object-registry';
 import { getRegistry } from './registry/registry-provider';
 
@@ -22,9 +22,11 @@ export async function reserveSavedObjects(document: TextDocument, previous: AlOb
     }
 
     const app = await findAlApp(document.uri.fsPath);
-    const registry = await getRegistry(document.uri, await readConfig(document.uri));
+    const config = await readConfig(document.uri);
+    const registry = await getRegistry(document.uri, config);
     return registry.save({
         app: app.name,
+        user: await getUserEmail(config.tenantId),
         previous,
         current,
         toRelease: await excludeObjectsStillInUse(removed, app.directory)
@@ -36,8 +38,10 @@ export async function releaseDeletedObjects(file: Uri, objects: AlObject[]): Pro
     const app = await findAlApp(file.fsPath);
     const toRelease = await excludeObjectsStillInUse(objects, app.directory);
     if (toRelease.length > 0) {
-        const registry = await getRegistry(file, await readConfig(file));
-        await registry.save({ app: app.name, previous: [], current: [], toRelease });
+        const config = await readConfig(file);
+        const registry = await getRegistry(file, config);
+        const user = await getUserEmail(config.tenantId);
+        await registry.save({ app: app.name, user, previous: [], current: [], toRelease });
     }
 }
 
@@ -56,8 +60,10 @@ export async function reserveWorkspaceObjects(): Promise<WorkspaceResult> {
             const app = await findAlApp(appJson.fsPath);
             const objects = await findObjectsInDirectory(app.directory);
             if (objects.length > 0) {
-                const registry = await getRegistry(appJson, await readConfig(appJson));
-                const conflicts = await registry.save({ app: app.name, previous: [], current: objects, toRelease: [] });
+                const config = await readConfig(appJson);
+                const registry = await getRegistry(appJson, config);
+                const user = await getUserEmail(config.tenantId);
+                const conflicts = await registry.save({ app: app.name, user, previous: [], current: objects, toRelease: [] });
                 result.objectCount += objects.length - conflicts.length;
                 result.conflicts.push(...conflicts);
             }
@@ -104,7 +110,8 @@ export function showConflicts(document: TextDocument, conflicts: Conflict[], dia
 }
 
 export function conflictMessage(object: AlObject, reservedBy: ObjectEntry): string {
-    return `Object ID ${object.id} (${object.type}) is already reserved by '${reservedBy.name}' in the app '${reservedBy.app}'.`;
+    const creator = reservedBy.createdBy ? `, created by ${reservedBy.createdBy}` : '';
+    return `Object ID ${object.id} (${object.type}) is already reserved by '${reservedBy.name}' in the app '${reservedBy.app}'${creator}.`;
 }
 
 function createDiagnostic(document: TextDocument, object: AlObject, severity: DiagnosticSeverity, message: string): Diagnostic {

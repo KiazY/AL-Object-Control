@@ -6,6 +6,8 @@ export interface ObjectEntry {
     name: string;
     app: string;
     extends?: string;
+    /** E-mail of who reserved the ID. */
+    createdBy?: string;
 }
 
 /** Content of a registry file, e.g. objects/table.json. The key is the object ID. */
@@ -19,6 +21,8 @@ export interface Conflict {
 
 export interface SaveRequest {
     app: string;
+    /** E-mail of the signed-in developer. */
+    user: string;
     /** Objects in the file before it was saved. Used to detect renames. */
     previous: AlObject[];
     current: AlObject[];
@@ -53,7 +57,7 @@ export class ObjectRegistry {
     }
 
     /** Reserves and releases IDs in a single commit. Returns the objects that could not be reserved. */
-    async save({ app, previous, current, toRelease }: SaveRequest): Promise<Conflict[]> {
+    async save({ app, user, previous, current, toRelease }: SaveRequest): Promise<Conflict[]> {
         const comment = [
             ...current.map((object) => `Reserve ${object.type} ${object.id}`),
             ...toRelease.map((object) => `Release ${object.type} ${object.id}`)
@@ -77,7 +81,8 @@ export class ObjectRegistry {
                 if (reserved && !wasRenamed && !isSameObject(reserved, object, app)) {
                     conflicts.push({ object, reservedBy: reserved });
                 } else {
-                    entries[object.id] = toEntry(object, app);
+                    // Saving or renaming an object doesn't change who created it.
+                    entries[object.id] = toEntry(object, app, reserved ? reserved.createdBy : user);
                 }
             }
             return conflicts;
@@ -147,8 +152,13 @@ export function isSameObject(entry: ObjectEntry, object: AlObject, app: string):
     return entry.app === app && entry.name.toLowerCase() === object.name.toLowerCase();
 }
 
-function toEntry(object: AlObject, app: string): ObjectEntry {
-    return { name: object.name, app, ...(object.extends && { extends: object.extends }) };
+function toEntry(object: AlObject, app: string, createdBy: string | undefined): ObjectEntry {
+    return {
+        name: object.name,
+        app,
+        ...(object.extends && { extends: object.extends }),
+        ...(createdBy && { createdBy })
+    };
 }
 
 function filePath(type: string): string {

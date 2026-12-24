@@ -55,7 +55,7 @@ src/
 One file per object type, because IDs must be unique within the type, e.g. `/objects/tableextension.json`:
 
 ```json
-{ "50100": { "name": "Customer Sales Ext", "app": "Sales App", "extends": "Customer" } }
+{ "50100": { "name": "Customer Sales Ext", "app": "Sales App", "extends": "Customer", "createdBy": "ana@contoso.com" } }
 ```
 
 ### Rules to preserve
@@ -63,6 +63,7 @@ One file per object type, because IDs must be unique within the type, e.g. `/obj
 - Updates in one registry run one at a time, so "Save All" doesn't conflict with itself.
 - **Ownership:** an ID belongs to an object if app and name match (`isSameObject`; the name ignores case). Never release or overwrite another object's ID.
 - An ID isn't released while another file in the same app still uses it (`excludeObjectsStillInUse`), e.g. after copying a file.
+- `createdBy` is set when an ID is first reserved and kept on later saves and renames. Entries without it stay without it.
 - **Fail instead of guessing:** if the registry can't be read or has invalid JSON, throw. Treating it as empty would make used IDs look available.
 - Background checks must not prompt for sign-in: check `isSignedIn` first. User-triggered failures go through `runAndReport`.
 

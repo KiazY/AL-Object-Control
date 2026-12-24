@@ -51,10 +51,13 @@ There is one file for each object type, e.g. `objects/tableextension.json`:
   "50100": {
     "name": "Customer Sales Ext",
     "app": "Sales App",
-    "extends": "Customer"
+    "extends": "Customer",
+    "createdBy": "ana@contoso.com"
   }
 }
 ```
+
+`createdBy` is the e-mail of the Microsoft account that reserved the ID. It doesn't change when someone else edits or renames the object. `Reserve Workspace Objects` records whoever runs it.
 
 Every change is a commit, so the repository history shows who reserved each ID and when. If two developers save at the same time, DevOps refuses the second push and the extension retries it from the updated file. No ID is lost.
 
